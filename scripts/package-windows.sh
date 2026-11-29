@@ -2,7 +2,8 @@
 # Builds the portable Windows release: dist/Featherplay-<version>-windows-x64.zip, the bare
 # executable the in-app updater fetches (dist/featherplay-windows-x64.exe), and
 # SHA256SUMS.txt for both. All three go on the GitHub release. Needs the x86_64-pc-windows-gnu Rust target and mingw-w64 (cross-building
-# from Linux), python3 and curl.
+# from Linux), python3 and curl. Set FEATHERPLAY_EXE to package a program built (and
+# signed) beforehand instead of building it here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,10 +13,17 @@ repository=$(sed -n 's/^repository = "\(.*\)"/\1/p' Cargo.toml | head -1)
 name="Featherplay-$version-windows-x64"
 stage="target/package/Featherplay"
 
-cargo build --release --target "$target"
+# FEATHERPLAY_EXE names a program already built (the release workflow's code-signed one);
+# without it, the program is built here.
+exe=${FEATHERPLAY_EXE:-}
+if [ -z "$exe" ]; then
+    cargo build --release --target "$target"
+    exe="target/$target/release/featherplay.exe"
+fi
+[ -f "$exe" ] || { echo "no program at $exe" >&2; exit 1; }
 
 rm -rf target/package && mkdir -p "$stage/data" dist
-cp "target/$target/release/featherplay.exe" "$stage/"
+cp "$exe" "$stage/featherplay.exe"
 
 # yt-dlp's official standalone build, checked against the checksums published with it.
 # Its version is pinned first, so the licences below are the ones for the same build.
