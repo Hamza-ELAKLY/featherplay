@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Featherplay's artifact configuration in SignPath: paste it into the project's default
+  artifact configuration there. It's kept here so changes to it are reviewed with the code.
+
+  The release workflow uploads the program as a GitHub artifact, which is a zip holding
+  featherplay.exe. SignPath signs that one file, and only if its product name is
+  "Featherplay" and its product version is the release's (passed in as `version`), the
+  metadata build.rs gives every build.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="featherplay.exe" product-name="Featherplay" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
