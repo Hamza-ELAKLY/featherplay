@@ -47,9 +47,9 @@ Requires Windows 10 or 11, 64-bit.
 
 yt-dlp is included in the folder and kept up to date by the app.
 
-The executable isn't code-signed yet (signing is under way; see the
-[code signing policy](CODE_SIGNING.md)), so on first run Windows may show *"Windows
-protected your PC"*: choose **More info → Run anyway**.
+The executable isn't code-signed yet: free code signing by the SignPath Foundation is
+being set up (see the [code signing policy](CODE_SIGNING.md)). Until then, on first run
+Windows may show *"Windows protected your PC"*: choose **More info → Run anyway**.
 
 To check a download against the release's `SHA256SUMS.txt`:
 
@@ -103,8 +103,8 @@ Featherplay from your Google account's third-party connections. See the
 [privacy policy](PRIVACY.md).
 
 > [!NOTE]
-> Sign-in is in its testing period: until Google finishes reviewing Featherplay, only
-> accounts added as testers can sign in; others see Google's "access blocked" page.
+> For now, sign-in works only for accounts added as testers; others see Google's
+> "access blocked" page.
 > Everything else works without signing in.
 
 #### Help test sign-in
