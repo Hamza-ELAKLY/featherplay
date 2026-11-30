@@ -39,7 +39,7 @@ strip = true
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
 
 [target."cfg(windows)".dependencies]
-tray-icon = "0.26.1"
+tray-icon = "0.27.0"
 
 # Full debug info made debug builds several GB; line tables still give readable backtraces,
 # for this crate only. No incremental cache: it was hundreds of MB for little gain here.
