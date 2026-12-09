@@ -2916,8 +2916,8 @@ export component AppWindow inherits Window {
                     }
                     if root.tab == 4 && root.account-state == 1: EmptyState {
                         title: "Your YouTube library";
-                        // While Google reviews the app, only test accounts can sign in.
-                        hint: "Your liked videos and playlists, private ones included. View only. While Google reviews Featherplay, sign-in works for test accounts only.";
+                        // For now, only accounts added as testers can sign in.
+                        hint: "Your liked videos and playlists, private ones included. View only. For now, sign-in works for test accounts only.";
                         GoogleButton {
                             label: root.google-label;
                             clicked => { root.sign-in(); }

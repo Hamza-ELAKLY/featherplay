@@ -11,8 +11,8 @@ GETTING STARTED
    adds it to the end of the queue. Or type words and press Enter to search.
 
 The first time, Windows may say "Windows protected your PC". That's because
-Featherplay isn't code-signed yet; getting it signed is under way. Until then, click
-"More info", then "Run anyway". You only see this once.
+Featherplay isn't code-signed yet. Click "More info", then "Run anyway". You only see
+this once.
 
 WHAT'S IN THE FOLDER
 
