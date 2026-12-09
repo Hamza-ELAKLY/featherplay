@@ -85,7 +85,8 @@ and watch memory in Task Manager while a track plays: it should stay around 40 M
 2. Commit, then tag and push: `git tag v<version> && git push origin main v<version>`.
 3. The **Release** workflow builds the portable zip, the updater's executable and
    their checksums, and publishes them as a GitHub release with the changelog
-   section as its notes. Within a day, everyone's Featherplay offers the update.
+   section as its notes. The next time people open Featherplay, it offers the update
+   (unless they turned automatic checks off).
 
 A tag with a suffix, like `v0.3.0-rc1`, becomes a pre-release, which the in-app
 updater never offers: use it to try a release before it reaches everyone.

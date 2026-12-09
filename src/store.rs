@@ -70,7 +70,7 @@ pub struct Settings {
     pub thumbnails: bool,
     /// The time left under the waveform, instead of the track's length.
     pub remaining: bool,
-    /// Checks for new versions of Featherplay (daily) and yt-dlp (weekly) on its own. Off,
+    /// Checks for new versions of Featherplay (at each start) and yt-dlp (weekly) on its own. Off,
     /// they're checked only when asked, in Settings.
     pub auto_updates: bool,
     /// A Google client of one's own for signing in, instead of Featherplay's (advanced; set
