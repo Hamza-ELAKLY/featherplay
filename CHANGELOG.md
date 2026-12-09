@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A pinned playlist has a remove button in its cover's corner, next to play, to unpin it
+  without opening its menu
 - The Library's list of playlists has a scroll rail, like the other lists
 - The tabs and the list's Clear or Play all button fit the narrowest window: the tabs
   give up some padding first, then the button shows as an icon, and with the search
