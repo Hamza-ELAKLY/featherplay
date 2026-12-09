@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Library's list of playlists has a scroll rail, like the other lists
 - The tabs and the list's Clear or Play all button fit the narrowest window: the tabs
   give up some padding first, then the button shows as an icon, and with the search
   Results tab too the tabs get a little smaller, with counts on the selected tab only
