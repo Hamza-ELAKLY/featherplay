@@ -16,8 +16,9 @@ Featherplay isn't code-signed yet; getting it signed is under way. Until then, c
 
 WHAT'S IN THE FOLDER
 
-  featherplay.exe           the player; it looks for a new version once a day,
-                            and Settings > Update installs it
+  featherplay.exe           the player; it looks for a new version each time it
+                            opens and offers it in a notice (Settings can turn
+                            that off)
   yt-dlp.exe                finds the audio stream of a link; Featherplay keeps it
                             up to date by itself, about once a week
   data\                     your queue, history, pins and settings

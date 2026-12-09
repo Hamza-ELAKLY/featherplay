@@ -46,10 +46,9 @@ const THEME_WIPE_TIME: Duration = Duration::from_millis(700);
 // and with the second too when music was playing, so it carries on.
 const UPDATED_ARG: &str = "--updated";
 const PLAYING_ARG: &str = "--playing";
-// Featherplay looks for a new version once a day, a little after it starts.
-const APP_CHECK_FILE: &str = "app-checked";
-const APP_CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
-const APP_CHECK_DELAY: Duration = Duration::from_secs(20);
+// Featherplay looks for a new version each time it starts, once the window is up and the
+// session it picks up has started loading.
+const APP_CHECK_DELAY: Duration = Duration::from_secs(5);
 // Set once an update is in place: the app restarts into it as it quits.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -102,6 +101,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.set_show_thumbs(settings.thumbnails);
     ui.set_show_remaining(settings.remaining);
+    ui.set_auto_updates(settings.auto_updates);
     playback.set_volume(settings.volume);
 
     let lists = Lists::default();
@@ -617,19 +617,30 @@ fn main() -> Result<(), slint::PlatformError> {
     // Updating Featherplay itself.
     let found: Arc<Mutex<Option<Release>>> = Arc::default();
     ui.on_check_app_update({
-        let (ui, found, data) = (ui.as_weak(), found.clone(), data_dir.clone());
-        move || check_for_update(ui.clone(), found.clone(), data.clone(), false)
+        let (ui, found) = (ui.as_weak(), found.clone());
+        move || check_for_update(ui.clone(), found.clone(), false)
     });
     ui.on_install_app_update({
         let (ui, found) = (ui.as_weak(), found.clone());
         move || install_update(ui.clone(), found.clone())
     });
-    let due = store::last_check(&data_dir, APP_CHECK_FILE)
-        .and_then(|at| at.elapsed().ok())
-        .is_none_or(|age| age >= APP_CHECK_EVERY);
-    if due {
-        let (ui, found, data) = (ui.as_weak(), found.clone(), data_dir.clone());
-        Timer::single_shot(APP_CHECK_DELAY, move || check_for_update(ui, found, data, true));
+    ui.on_open_release_notes({
+        let found = found.clone();
+        move || {
+            if let Some(release) = found.lock().unwrap().as_ref() {
+                open_in_browser(&release.page);
+            }
+        }
+    });
+    // Each start asks once, shortly after opening; a new version shows as a notice.
+    if settings.auto_updates {
+        let (ui, found) = (ui.as_weak(), found.clone());
+        Timer::single_shot(APP_CHECK_DELAY, move || {
+            // Unless turned off in the meantime.
+            if ui.upgrade().is_some_and(|ui| ui.get_auto_updates()) {
+                check_for_update(ui, found, true);
+            }
+        });
     }
 
     // A new theme comes in with a diagonal wipe over a picture of the old one.
@@ -669,6 +680,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || app.update_ytdlp()
     });
     app.check_ytdlp();
+    app.set_auto_updates(settings.auto_updates);
     app.update_ytdlp_if_due();
 
     if let Some(place) = settings.window.filter(WindowPlace::plausible) {
@@ -884,6 +896,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 // Off means off: let go of the ones held, not just stop showing them.
                 thumbs.forget_small();
             }
+            app.set_auto_updates(ui.get_auto_updates());
             let settings = Settings {
                 volume: ui.get_volume(),
                 repeat: app.repeat(),
@@ -892,6 +905,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 theme,
                 thumbnails,
                 remaining: ui.get_show_remaining(),
+                auto_updates: ui.get_auto_updates(),
                 // Set by hand in the file: kept as they are.
                 google_client_id: own_client.0.clone(),
                 google_client_secret: own_client.1.clone(),
@@ -932,27 +946,18 @@ fn main() -> Result<(), slint::PlatformError> {
     result
 }
 
-/// Asks GitHub whether there is a newer version. `quiet` is the daily check: it says
-/// nothing unless there is one, and then says so once.
-fn check_for_update(
-    ui: slint::Weak<AppWindow>,
-    found: Arc<Mutex<Option<Release>>>,
-    data: std::path::PathBuf,
-    quiet: bool,
-) {
+/// Asks GitHub whether there is a newer version. `quiet` is the check at start: it shows
+/// nothing unless there is one, which the window then offers in a notice.
+fn check_for_update(ui: slint::Weak<AppWindow>, found: Arc<Mutex<Option<Release>>>, quiet: bool) {
     if let (false, Some(ui)) = (quiet, ui.upgrade()) {
         ui.set_app_update_state(1);
     }
     std::thread::spawn(move || {
         let result = update::check();
-        store::mark_check(&data, APP_CHECK_FILE).ok();
         ui.upgrade_in_event_loop(move |ui| match result {
             Ok(Some(release)) => {
                 ui.set_app_update_version(release.version.clone().into());
                 ui.set_app_update_state(3);
-                if quiet {
-                    ui.set_status(say::app_update(&release.version).into());
-                }
                 *found.lock().unwrap() = Some(release);
             }
             Ok(None) if !quiet => ui.set_app_update_state(2),
@@ -1487,6 +1492,7 @@ fn refresh(ui: &AppWindow, app: &Arc<App>, lists: &Lists, thumbs: &Thumbs, shown
     let pinned: HashSet<String> = pins.iter().map(|t| t.url.clone()).collect();
     let tracks = app.tracks();
     lists.queue.set_vec(rows(&tracks, now.index, &pinned, thumbs));
+    ui.set_queue_current(now.index.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
     let history: Vec<Track> = app.history().iter().map(Track::from).collect();
     lists.history.set_vec(rows(&history, None, &pinned, thumbs));
     lists.results.set_vec(rows(&app.search_results(), None, &pinned, thumbs));
@@ -2055,6 +2061,182 @@ mod ui_tests {
     }
 
     #[test]
+    fn a_long_library_has_a_scroll_rail() {
+        let ui = window(0);
+        ui.set_account_state(3);
+        ui.set_tab(4);
+        let lists = |n: usize| {
+            let rows: Vec<LibraryRow> = (0..n)
+                .map(|i| LibraryRow {
+                    id: format!("PL{i}").into(),
+                    title: format!("Playlist {i}").into(),
+                    meta: "Public · 12 tracks".into(),
+                    ..Default::default()
+                })
+                .collect();
+            ui.set_library(ModelRc::new(VecModel::from(rows)));
+            settle();
+        };
+        // Only the Library's list is on screen in this tab, so any rail found is its.
+        let rail = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "ScrollRail").next();
+        lists(3);
+        lists(1);
+        assert!(rail().is_none(), "one playlist fits: no rail");
+        lists(40);
+        let rail = rail().expect("forty playlists: a rail to scroll them with");
+        assert!(rail.size().height > 100.0, "the rail runs the list's height: {}", rail.size().height);
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/library-rail.png"));
+        }
+    }
+
+    #[test]
+    fn the_tabs_and_their_button_fit_from_the_smallest_window_up() {
+        let ui = window(8);
+        ui.set_history(ModelRc::new(VecModel::from((0..5).map(|i| row(&format!("Played {i}"))).collect::<Vec<_>>())));
+        ui.set_pins(ModelRc::new(VecModel::from((0..12).map(|i| row(&format!("Pin {i}"))).collect::<Vec<_>>())));
+        let tabs = || i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "Tab").collect::<Vec<_>>();
+        // Each tab's button, as text or, short of room, as an icon.
+        let buttons =
+            [(0, "Clear", "Clear the queue"), (1, "Clear", "Clear history"), (2, "Play all", "Play all pins")];
+        for results in [false, true] {
+            let found: Vec<QueueRow> = if results { vec![row("A result")] } else { Vec::new() };
+            ui.set_results(ModelRc::new(VecModel::from(found)));
+            for (tab, text, icon) in buttons {
+                ui.set_tab(tab);
+                for width in [380.0, 400.0, 420.0, 440.0, 480.0, 640.0] {
+                    ui.window().set_size(slint::LogicalSize::new(width, 800.0));
+                    settle();
+                    let button = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, text)
+                        .chain(i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, icon))
+                        .next()
+                        .unwrap_or_else(|| panic!("{text} on tab {tab} at {width}"));
+                    let left = button.absolute_position().x;
+                    let right = left + button.size().width;
+                    let case = format!("tab {tab} at {width}, results {results}");
+                    assert!(right <= width - 20.0, "{text} is inside the window ({case}): ends at {right}");
+                    let tabs = tabs();
+                    assert_eq!(tabs.len(), if results { 5 } else { 4 });
+                    for t in &tabs {
+                        let end = t.absolute_position().x + t.size().width;
+                        assert!(end <= left - 4.0, "a tab runs into {text} ({case}): {end} > {left}");
+                    }
+                    if width >= 480.0 && !results {
+                        assert!(
+                            button.accessible_label().as_deref() == Some(text),
+                            "words while there's room ({case})"
+                        );
+                    }
+                    if let (Ok(dir), 0 | 2) = (std::env::var("FEATHERPLAY_SNAPSHOTS"), tab) {
+                        let kind = if results { "results" } else { "plain" };
+                        snapshot(&ui, &format!("{dir}/tabs-{tab}-{width}-{kind}.png"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_fit_the_smallest_window_and_updates_can_be_turned_off() {
+        let ui = window(0);
+        // The smallest the window goes, with the tallest account section (signed out).
+        ui.window().set_size(slint::LogicalSize::new(380.0, 596.0));
+        ui.set_account_state(1);
+        ui.set_settings_open(true);
+        settle();
+        let content = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::sheet-content")
+            .next()
+            .expect("the settings sheet");
+        let top = content.absolute_position().y;
+        assert!(top >= 0.0, "the sheet's top is on screen at the smallest size: {top}");
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/settings-smallest.png"));
+        }
+
+        let switch = || {
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Check for updates automatically")
+                .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Checkbox))
+                .expect("the automatic updates switch")
+        };
+        assert!(ui.get_auto_updates(), "on by default");
+        assert_eq!(switch().accessible_checked(), Some(true));
+        let saved = Rc::new(std::cell::Cell::new(0));
+        ui.on_settings_changed({
+            let saved = saved.clone();
+            move || saved.set(saved.get() + 1)
+        });
+        switch().invoke_accessible_default_action();
+        settle();
+        assert!(!ui.get_auto_updates() && saved.get() == 1, "turned off and saved");
+        let says = |text: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, text).count();
+        assert_eq!(says("Only when you click Check now."), 1);
+
+        // An update on offer adds a line under Featherplay's version: still on screen.
+        ui.set_app_update_version("10.0.0".into());
+        ui.set_app_update_state(3);
+        settle();
+        let top = content.absolute_position().y;
+        assert!(top >= 0.0, "with an update on offer too: {top}");
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/settings-updates-off.png"));
+        }
+    }
+
+    #[test]
+    fn a_new_version_shows_a_notice_until_put_off() {
+        let ui = window(3);
+        let notice = || {
+            i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, "AppWindow::update-notice")
+                .next()
+                .is_some_and(|n| n.absolute_position().y + n.size().height <= 800.0)
+        };
+        let label = |text: &str| i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, text).next();
+        settle();
+        assert!(!notice(), "nothing to say yet");
+
+        // A check that failed before finding anything stays in Settings.
+        ui.set_app_update_error("no connection".into());
+        ui.set_app_update_state(5);
+        settle();
+        assert!(!notice(), "a failed check isn't a notice");
+
+        ui.set_app_update_version("1.1.0".into());
+        ui.set_app_update_state(3);
+        settle();
+        assert!(notice(), "a new version is offered");
+        assert!(label("Update available").is_some() && label("v1.1.0 ·").is_some());
+
+        ui.set_settings_open(true);
+        settle();
+        assert!(!notice(), "Settings shows it there instead");
+        ui.set_settings_open(false);
+        settle();
+        assert!(notice());
+
+        let installs = Rc::new(std::cell::Cell::new(0));
+        ui.on_install_app_update({
+            let installs = installs.clone();
+            move || installs.set(installs.get() + 1)
+        });
+        label("Update").expect("an Update button").invoke_accessible_default_action();
+        assert_eq!(installs.get(), 1);
+
+        // The install failed: said in the notice, with another try.
+        ui.set_app_update_error("the download was cut off".into());
+        ui.set_app_update_state(5);
+        settle();
+        assert!(notice() && label("Couldn't update").is_some());
+        label("Try again").expect("a Try again button").invoke_accessible_default_action();
+        assert_eq!(installs.get(), 2);
+
+        ui.set_app_update_state(3);
+        settle();
+        label("Later").expect("a Later button").invoke_accessible_default_action();
+        settle();
+        assert!(!notice() && ui.get_update_later(), "put off until the next start");
+    }
+
+    #[test]
     fn about_shows_the_version_and_slints_attribution() {
         let ui = window(0);
         ui.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -2605,6 +2787,120 @@ mod ui_tests {
     }
 
     #[test]
+    fn the_queue_keeps_up_with_the_track_playing() {
+        let ui = window(100);
+        // Plays row `k`, as the app shows it: the row marked, and the list told.
+        let play = |k: i32| {
+            let rows: Vec<QueueRow> = (0..100)
+                .map(|i| QueueRow {
+                    current: i == k,
+                    meta: "Channel · 3:00".into(),
+                    title: format!("Track {i}").into(),
+                    ..Default::default()
+                })
+                .collect();
+            ui.set_queue(ModelRc::new(VecModel::from(rows)));
+            ui.set_queue_current(k);
+        };
+        // The first row wholly in view, by its title ("Track 12" is row 12).
+        let first = || {
+            let list =
+                i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TrackList").next().unwrap();
+            let (top, bottom) = (list.absolute_position().y, list.absolute_position().y + list.size().height);
+            i_slint_backend_testing::ElementHandle::find_by_element_type_name(&ui, "TrackRow")
+                .filter(|r| {
+                    r.absolute_position().y >= top - 1.0 && r.absolute_position().y + r.size().height <= bottom + 1.0
+                })
+                .min_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y))
+                .and_then(|r| {
+                    (0..100).find(|i| {
+                        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, &format!("Track {i}"))
+                            .any(|t| {
+                                let y = t.absolute_position().y;
+                                y >= r.absolute_position().y && y < r.absolute_position().y + r.size().height
+                            })
+                    })
+                })
+                .unwrap()
+        };
+        // The track playing shows near the top, with a row or a few before it (the card
+        // above the list slims as it scrolls, and the rows stay put while it does).
+        let near_top = |playing: usize| {
+            let first = first();
+            first < playing && playing - first <= 3
+        };
+        let pill =
+            || i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, "Show the track playing").next();
+
+        // A session picked up at track 50: the list opens there, one row above it showing.
+        play(50);
+        settle();
+        assert!(near_top(50), "opens at the track playing, one row above it showing: first row {}", first());
+        assert!(pill().is_none(), "it shows, so no button");
+
+        // Following along: the next track is in view already, so nothing moves.
+        play(51);
+        settle();
+        assert!(near_top(51) || first() == 49, "nothing moved");
+        // A jump further on (a skip, or the end of a few tracks): the list keeps up.
+        play(70);
+        settle();
+        assert!(near_top(70), "kept up with the music: first row {}", first());
+
+        // Scrolled away to look at something: the list stays put and offers the way back.
+        for _ in 0..60 {
+            wheel(&ui, -120.0);
+        }
+        settle();
+        let looking = first();
+        assert!(looking < 60, "scrolled up: {looking}");
+        assert!(pill().is_some(), "a Now playing button");
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/follow-scrolled-away.png"));
+            ui.set_theme_mode(2);
+            settle();
+            snapshot(&ui, &format!("{dir}/follow-scrolled-away-light.png"));
+            ui.set_theme_mode(1);
+            settle();
+        }
+        play(71);
+        settle();
+        assert_eq!(first(), looking, "not pulled away from what's being looked at");
+        // Scrolled the other way, past it: the button points up.
+        for _ in 0..80 {
+            wheel(&ui, 120.0);
+        }
+        settle();
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/follow-scrolled-past.png"));
+        }
+        assert!(pill().is_some(), "a Now playing button, pointing up");
+        pill().unwrap().invoke_accessible_default_action();
+        settle();
+        assert!(near_top(71), "back to the track playing: first row {}", first());
+        if let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") {
+            snapshot(&ui, &format!("{dir}/follow-back.png"));
+        }
+        assert!(pill().is_none());
+
+        // Another tab and back: the Queue opens at the track playing again.
+        ui.set_tab(1);
+        settle();
+        ui.set_tab(0);
+        settle();
+        assert!(near_top(71), "the Queue reopens at the track playing: first row {}", first());
+
+        // Near the end, it goes as far as the list does.
+        play(99);
+        settle();
+        // The list settles its rows after a long jump; the button then stays away.
+        for _ in 0..2 {
+            settle();
+        }
+        assert!(pill().is_none(), "the last track shows");
+    }
+
+    #[test]
     fn scrolling_a_list_slims_the_card() {
         let ui = window(40);
         assert_eq!(card_height(&ui), 120.0);
@@ -2776,6 +3072,58 @@ mod ui_tests {
         assert_eq!(card_height(&ui), 56.0);
         assert!(frames > 10);
         assert_ne!(before, reference, "the wheel did scroll");
+    }
+
+    /// Pictures of the update notice, for looking at: FEATHERPLAY_SNAPSHOTS=<dir>.
+    #[test]
+    #[ignore = "pictures: FEATHERPLAY_SNAPSHOTS=<dir> cargo test -- --ignored update_notice_examples"]
+    fn update_notice_examples() {
+        let Ok(dir) = std::env::var("FEATHERPLAY_SNAPSHOTS") else { return };
+        let ui = window(0);
+        let rows: Vec<QueueRow> = [
+            ("Mozart - Overture to The marriage of Figaro, K 492", "Only The Classicals · 4:01"),
+            ("Johann Sebastian Bach - Goldberg Variations BWV 988: Variation 1", "The White of Lightning · 1:55"),
+            ("Johann Sebastian Bach - Goldberg Variations BWV 988: Variation 2", "The White of Lightning · 1:28"),
+            ("Musopen - Ballade No. 1 in G Minor, Op. 23", "Aaron Dunn · 2:01"),
+            ("Johann Sebastian Bach - Goldberg Variations BWV 988: Variation 8", "The White of Lightning · 4:53"),
+            ("Erik Satie - Gymnopédie No. 1", "Musopen · 3:05"),
+        ]
+        .iter()
+        .map(|(t, m)| QueueRow { title: (*t).into(), meta: (*m).into(), ..Default::default() })
+        .collect();
+        ui.set_queue(ModelRc::new(VecModel::from(rows)));
+        ui.set_has_track(true);
+        ui.set_playing(true);
+        ui.set_track_title("Mozart - Overture to The marriage of Figaro, K 492 (Musopen Symphony)".into());
+        ui.set_track_channel("Only The Classicals".into());
+        ui.set_up_next("Johann Sebastian Bach - Goldberg Variations BWV 988: Variation 1".into());
+        ui.set_duration(241.0);
+        ui.set_position(96.0);
+        let levels: Vec<f32> =
+            (0..120).map(|i| 0.35 + 0.6 * ((i as f32 * 0.37).sin() * (i as f32 * 0.11).cos()).abs()).collect();
+        ui.set_levels(ModelRc::new(VecModel::from(levels)));
+        ui.set_ytdlp_version("2026.11.17".into());
+        ui.set_app_update_version("1.1.0".into());
+        for (theme, tag) in [(1, "dark"), (2, "light")] {
+            ui.set_theme_mode(theme);
+            for (width, height, size) in [(480.0, 800.0, "wide"), (380.0, 640.0, "narrow")] {
+                ui.window().set_size(slint::LogicalSize::new(width, height));
+                ui.set_app_update_state(3);
+                settle();
+                snapshot(&ui, &format!("{dir}/notice-{tag}-{size}-available.png"));
+                if size == "wide" {
+                    ui.set_app_update_state(4);
+                    ui.set_app_update_progress(0.42);
+                    settle();
+                    snapshot(&ui, &format!("{dir}/notice-{tag}-{size}-downloading.png"));
+                    ui.set_app_update_state(3);
+                    ui.set_status(say::added("Erik Satie - Gymnopédie No. 1").into());
+                    settle();
+                    snapshot(&ui, &format!("{dir}/notice-{tag}-{size}-with-message.png"));
+                    ui.set_status("".into());
+                }
+            }
+        }
     }
 
     /// Pictures of messages, for looking at: FEATHERPLAY_SNAPSHOTS=<dir>.
