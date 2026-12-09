@@ -96,3 +96,11 @@ that signature matches the public key in `src/update.rs` (`RELEASE_KEY`). The ke
 was made with `cargo run --example release_keygen -- <file>`. Never commit the private
 key; if it's ever exposed, make a new pair, put the new public key in the app, and
 release that version signed with the old key, so existing copies can still update.
+
+Code signing (Authenticode, by SignPath Foundation) runs once the project is set up
+there: the repository variable `SIGNPATH_ORGANIZATION_ID` and secret
+`SIGNPATH_API_TOKEN`. The workflow then sends `featherplay.exe` to SignPath and waits up
+to two hours for a maintainer to approve the request in SignPath, before packaging the
+signed program and signing the checksums. SignPath's artifact configuration is kept in
+`.signpath/artifact-configuration.xml`. Without the variable, releases are built
+unsigned.

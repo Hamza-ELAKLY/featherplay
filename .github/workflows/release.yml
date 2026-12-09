@@ -14,8 +14,10 @@ on:
         required: true
 
 # The actions are pinned to exact commits: this job can write to the repository.
+# Reading the run's artifacts lets SignPath fetch the program it signs.
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
@@ -40,12 +42,51 @@ jobs:
       - name: Tests
         run: cargo test --lib --bins
       # Featherplay's Google client secret, kept out of the repository (see src/google.rs).
-      - name: Build the release files
+      - name: Build the program
         env:
           FEATHERPLAY_GOOGLE_SECRET: ${{ secrets.FEATHERPLAY_GOOGLE_SECRET }}
         run: |
           [ -n "$FEATHERPLAY_GOOGLE_SECRET" ] || { echo "The FEATHERPLAY_GOOGLE_SECRET secret is not set"; exit 1; }
-          ./scripts/package-windows.sh
+          cargo build --release --target x86_64-pc-windows-gnu
+          echo "FEATHERPLAY_EXE=target/x86_64-pc-windows-gnu/release/featherplay.exe" >> "$GITHUB_ENV"
+      # Code signing by SignPath Foundation (see CODE_SIGNING.md), once the project is set
+      # up there: the SIGNPATH_ORGANIZATION_ID variable and SIGNPATH_API_TOKEN secret.
+      # Until then these steps are skipped and the release is built unsigned, as before.
+      # SignPath checks the program's product name and version (.signpath/), and each
+      # request waits for a maintainer to approve it in SignPath.
+      - name: Hand the program to SignPath
+        id: unsigned
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: featherplay-unsigned
+          path: ${{ env.FEATHERPLAY_EXE }}
+          if-no-files-found: error
+      - name: Sign it, once approved
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: SignPath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: featherplay
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+          wait-for-completion: true
+          # Time to approve the request in SignPath; a release waits up to two hours.
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: target/signed
+      - name: Package the signed program
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: |
+          [ -f target/signed/featherplay.exe ] || { echo "SignPath returned no featherplay.exe"; ls -R target/signed; exit 1; }
+          echo "FEATHERPLAY_EXE=target/signed/featherplay.exe" >> "$GITHUB_ENV"
+      # The zip and the updater's program are made from the (signed) program, and only
+      # then is the checksum file signed with the release key, so the in-app updater
+      # accepts the signed program.
+      - name: Build the release files
+        run: ./scripts/package-windows.sh
       # The app installs an update only if SHA256SUMS.txt is signed with the release key.
       - name: Sign the checksums
         env:
