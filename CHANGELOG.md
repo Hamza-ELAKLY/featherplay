@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Queue keeps the track playing in view: it opens at it, and follows the music
+  while you're following it; scrolled elsewhere, it stays put and a Now playing button
+  at the list's edge takes you back
 - A new version of Featherplay shows as a notice when you open the app, with What's
   new, Update and Later; it was checked once a day and mentioned only briefly
 - Settings has a switch to stop checking for updates automatically (Featherplay each
