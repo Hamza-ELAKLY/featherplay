@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The waveform keeps its bars slim in a wide window: it shows more of them as the
+  window widens, instead of stretching each one; tracks are measured in finer detail
+  for it, so a track heard before measures its shape again the next time it plays
+
 ## 1.1.0
 
 - A new version of Featherplay shows as a notice when you open the app, with What's

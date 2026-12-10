@@ -36,7 +36,6 @@ slint::include_modules!();
 // How long a message stays up.
 const TOAST_TIME: Duration = Duration::from_secs(4);
 // Slices the waveform divides a track into.
-const WAVE_BARS: usize = wave::SLICES;
 // How often the playhead may move, at most and at least.
 const PLAYHEAD_FASTEST: Duration = Duration::from_millis(33);
 const PLAYHEAD_SLOWEST: Duration = Duration::from_millis(250);
@@ -110,7 +109,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_history(ModelRc::from(lists.history.clone()));
     ui.set_results(ModelRc::from(lists.results.clone()));
     ui.set_pins(ModelRc::from(lists.pins.clone()));
-    let wave_model = Rc::new(VecModel::from(vec![-1.0f32; WAVE_BARS]));
+    let wave_model = Rc::new(VecModel::from(vec![-1.0f32; wave::bars_for_width(0.0)]));
     ui.set_levels(ModelRc::from(wave_model.clone()));
 
     // Workers report through events; the UI thread then reads the state it needs.
@@ -768,7 +767,26 @@ fn main() -> Result<(), slint::PlatformError> {
     let moving: RefCell<Option<(WindowPlace, Instant)>> = RefCell::new(None);
     let known_place = place.clone();
     // The waveform shown, by which levels and which version of them.
-    let shown_levels: RefCell<Option<(Arc<Levels>, u64)>> = RefCell::new(None);
+    let shown_levels: Rc<RefCell<ShownWave>> = Rc::new(RefCell::new(None));
+    // The window was resized: the waveform gets the bars its new width fits right away,
+    // each gliding to its new height, rather than stretching until the next tick.
+    ui.on_wave_resized({
+        let ui = ui.as_weak();
+        let shown_levels = shown_levels.clone();
+        let wave_model = wave_model.clone();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let count = wave::bars_for_width(ui.get_wave_width());
+            if count == wave_model.row_count() {
+                return;
+            }
+            let bars = match &*shown_levels.borrow() {
+                Some((levels, version)) if *version != u64::MAX => levels.bars(count),
+                _ => vec![-1.0; count],
+            };
+            show_wave(&ui, &wave_model, bars, false);
+        }
+    });
     // The message showing and since when: each one goes away by itself after a while.
     let toast: RefCell<(slint::SharedString, Instant)> = RefCell::new((Default::default(), Instant::now()));
     let ticker_lists = lists.clone();
@@ -801,17 +819,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 (None, None) => false,
                 _ => true,
             };
-            if stale && (ready || switched) {
+            // As many bars as fit the waveform's width: a wider window gets more of them.
+            let count = wave::bars_for_width(ui.get_wave_width());
+            let resized = count != wave_model.row_count();
+            if (stale && (ready || switched)) || resized {
                 let bars = match &levels {
-                    Some(l) if ready => l.bars(),
-                    _ => vec![-1.0; WAVE_BARS],
+                    Some(l) if ready => l.bars(count),
+                    _ => vec![-1.0; count],
                 };
-                // Rows are updated in place, so each bar animates to its new height.
-                for (row, bar) in bars.into_iter().enumerate() {
-                    if wave_model.row_data(row) != Some(bar) {
-                        wave_model.set_row_data(row, bar);
-                    }
-                }
+                // A new shape sweeps in; the same one at a new width just glides.
+                show_wave(&ui, &wave_model, bars, stale);
                 *shown = levels.map(|l| {
                     // Not ready yet: shown as unknown, and looked at again until it is.
                     let version = if ready { l.version() } else { u64::MAX };
@@ -1035,6 +1052,27 @@ fn log_panics_to(path: std::path::PathBuf) {
 }
 
 /// The window's place on screen, or `None` while it is minimised or hidden in the tray.
+/// The levels the waveform shows and which version of them (`u64::MAX`: not ready yet,
+/// shown as unknown).
+type ShownWave = Option<(Arc<Levels>, u64)>;
+
+/// Puts `bars` in the waveform. Rows are updated in place, so each bar animates to its
+/// new height: a new shape `sweep`s in from the left, while the same shape at another
+/// width (other bars added or taken off the end) glides there quickly, all at once.
+fn show_wave(ui: &AppWindow, model: &VecModel<f32>, bars: Vec<f32>, sweep: bool) {
+    ui.set_wave_sweep(sweep);
+    while model.row_count() > bars.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (row, bar) in bars.into_iter().enumerate() {
+        if row >= model.row_count() {
+            model.push(bar);
+        } else if model.row_data(row) != Some(bar) {
+            model.set_row_data(row, bar);
+        }
+    }
+}
+
 fn window_place(ui: &AppWindow) -> Option<WindowPlace> {
     let window = ui.window();
     if window.is_minimized() || !window.is_visible() {

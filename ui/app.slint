@@ -529,6 +529,9 @@ component Waveform inherits Rectangle {
     in property <bool> enabled: true;
     // A track is buffering: a soft light travels along the bars until it plays.
     in property <bool> loading;
+    // A new shape sweeps in from the left, bar after bar; off, bars glide to new heights
+    // together and quickly (the window being resized).
+    in property <bool> sweep: true;
     out property <bool> seeking: touch.pressed;
     callback seek(float);
 
@@ -563,8 +566,12 @@ component Waveform inherits Rectangle {
                 clip: index == root.played;
                 background: root.loading ? Theme.wave-rest.mix(Theme.faint, 1 - max(0, 1 - abs(index - root.shimmer) / 10))
                     : !root.enabled ? Theme.wave-rest : index < root.played ? Theme.accent : index == root.played ? Theme.playhead : Theme.wave-rest;
-                // A new shape sweeps in from the left, bar after bar.
-                animate height { duration: 420ms; delay: index * 7ms; easing: ease-out; }
+                // A new shape sweeps in from the left, bar after bar (see `sweep`).
+                animate height {
+                    duration: root.sweep ? 420ms : 180ms;
+                    delay: root.sweep ? index * 7ms : 0ms;
+                    easing: ease-out;
+                }
                 if index == root.played && root.enabled: Rectangle {
                     private property <length> fill: parent.width * (root.filled - root.played);
                     private property <length> whole: floor(self.fill / 1phx) * 1phx;
@@ -2017,6 +2024,10 @@ export component AppWindow inherits Window {
     out property <bool> seeking: wave.seeking;
     // How wide the waveform is, so the playhead is updated as often as it visibly moves.
     out property <length> wave-width: wave.width;
+    // The waveform's width changed: it's given the bars that width fits.
+    callback wave-resized();
+    // Whether the waveform's next shape sweeps in or glides (see Waveform's `sweep`).
+    in property <bool> wave-sweep: true;
     // 0 off, 1 all, 2 one.
     in property <int> repeat-mode;
     in property <bool> shuffle;
@@ -2568,6 +2579,8 @@ export component AppWindow inherits Window {
                 vertical-stretch: 0;
                 wave := Waveform {
                     levels: root.levels;
+                    sweep: root.wave-sweep;
+                    changed width => { root.wave-resized(); }
                     duration: root.duration;
                     position: root.position;
                     loading: root.loading;

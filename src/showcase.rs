@@ -105,7 +105,8 @@ fn track((id, title, channel, duration): (&'static str, &'static str, &'static s
             featherplay::engine::measure(&url, levels.clone(), || true).expect("measure");
         }
         assert!(levels.complete(), "{title}: the waveform was only partly measured");
-        levels.bars()
+        // The bars the showcase's window fits (540 wide, less the card's margins).
+        levels.bars(featherplay::levels::bars_for_width(500.0))
     } else {
         Vec::new()
     };
