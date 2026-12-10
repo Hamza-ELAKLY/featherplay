@@ -11,8 +11,21 @@ use std::time::Duration;
 
 use rodio::{ChannelCount, Sample, SampleRate, Source};
 
-/// How many slices a track is divided into: one bar each.
-pub const SLICES: usize = 100;
+/// How many slices a track is measured in. The waveform shows them grouped into as many
+/// bars as fit its width (see `bars`), so a wide window gets more bars, not wider ones.
+pub const SLICES: usize = 300;
+// The waveform's bars sit at most this far apart (bar and gap, in logical pixels), and
+// there are never fewer than `FEWEST_BARS`, so a narrow window keeps its detail.
+const BAR_PITCH: f32 = 7.0;
+const FEWEST_BARS: usize = 100;
+
+/// How many bars a waveform `width` logical pixels wide shows: more as it widens, so
+/// the bars keep their size instead of stretching.
+pub fn bars_for_width(width: f32) -> usize {
+    let fit = if width.is_finite() && width > 0.0 { (width / BAR_PITCH).round() as usize } else { 0 };
+    fit.clamp(FEWEST_BARS, SLICES)
+}
+
 // A slot holding this has not been measured.
 const UNKNOWN: u32 = u32::MAX;
 // The quietest slice's height, and every slice's while they are all as loud.
@@ -93,12 +106,22 @@ impl Levels {
         (bits != UNKNOWN).then(|| f32::from_bits(bits))
     }
 
-    /// Bar heights from 0 to 1 for the slices measured so far, -1 for the rest.
+    /// `count` bar heights from 0 to 1 (at most one bar a slice), each the loudness of
+    /// the slices it covers; -1 for a bar none of whose slices is measured yet.
     ///
-    /// Music is mastered loud, so heights span from the quietest slice heard to the
+    /// Music is mastered loud, so heights span from the quietest bar heard to the
     /// loudest rather than from silence: the shape of the song shows instead of a wall.
-    pub fn bars(&self) -> Vec<f32> {
-        let raw: Vec<Option<f32>> = (0..SLICES).map(|i| self.get(i)).collect();
+    pub fn bars(&self, count: usize) -> Vec<f32> {
+        let count = count.clamp(1, SLICES);
+        let raw: Vec<Option<f32>> = (0..count)
+            .map(|bar| {
+                // The slices under this bar, combined as one loudness (RMS of RMS).
+                let (sum, known) = (bar * SLICES / count..(bar + 1) * SLICES / count)
+                    .filter_map(|i| self.get(i))
+                    .fold((0.0f32, 0u32), |(sum, n), v| (sum + v * v, n + 1));
+                (known > 0).then(|| (sum / known as f32).sqrt())
+            })
+            .collect();
         let (quietest, loudest) = raw.iter().flatten().fold((f32::MAX, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
         let range = loudest - quietest;
         raw.iter()
@@ -226,7 +249,7 @@ mod tests {
         let meter = Meter::new(tone(0.5, 10.0), levels.clone(), 0.0);
         let expected = 48000 * 10;
         assert!(meter.count().abs_diff(expected) < 10, "the audio passes through unchanged in length");
-        let bars = levels.bars();
+        let bars = levels.bars(SLICES);
         assert!(bars.iter().all(|&b| b == MID), "a steady tone is the same height everywhere: {bars:?}");
         assert!(levels.version() >= SLICES as u64);
         assert!(levels.complete());
@@ -235,10 +258,10 @@ mod tests {
     #[test]
     fn a_seek_measures_from_where_playback_starts() {
         let levels = Levels::new(100.0);
-        // From 36 s, ten seconds of audio: slices 36 to 45.
+        // From 36 s, ten seconds of audio: in 100 bars, bars 36 to 45.
         Meter::new(tone(0.5, 10.0), levels.clone(), 36.0).for_each(drop);
         assert!(!levels.complete());
-        let bars = levels.bars();
+        let bars = levels.bars(100);
         assert!(bars[..36].iter().all(|&b| b < 0.0), "nothing before the seek");
         assert!(bars[36..46].iter().all(|&b| b >= FLOOR));
         // The tone runs a few samples long, into slice 46; nothing past that.
@@ -251,11 +274,24 @@ mod tests {
         Meter::new(tone(0.8, 1.0), levels.clone(), 0.0).for_each(drop);
         Meter::new(tone(0.5, 1.0), levels.clone(), 1.0).for_each(drop);
         Meter::new(tone(0.2, 1.0), levels.clone(), 2.0).for_each(drop);
-        let bars = levels.bars();
-        assert!((bars[0] - 1.0).abs() < 0.01, "the loudest is full height");
-        assert!((bars[SLICES - 1] - FLOOR).abs() < 0.01, "the quietest is the floor");
-        let middle = bars[SLICES / 2];
-        assert!(middle > 0.5 && middle < 0.7, "in between, in proportion: {middle}");
+        for count in [SLICES, 100, 57] {
+            let bars = levels.bars(count);
+            assert_eq!(bars.len(), count);
+            assert!((bars[0] - 1.0).abs() < 0.01, "the loudest is full height");
+            assert!((bars[count - 1] - FLOOR).abs() < 0.01, "the quietest is the floor");
+            let middle = bars[count / 2];
+            assert!(middle > 0.5 && middle < 0.7, "in between, in proportion: {middle}");
+        }
+        assert_eq!(levels.bars(10_000).len(), SLICES, "never more bars than slices");
+    }
+
+    #[test]
+    fn a_wider_waveform_gets_more_bars_not_wider_ones() {
+        assert_eq!(bars_for_width(0.0), FEWEST_BARS, "before it's laid out");
+        assert_eq!(bars_for_width(340.0), FEWEST_BARS, "the narrowest window keeps its detail");
+        assert_eq!(bars_for_width(700.0), FEWEST_BARS);
+        assert_eq!(bars_for_width(1372.0), 196);
+        assert_eq!(bars_for_width(4000.0), SLICES, "never more bars than slices");
     }
 
     #[test]
@@ -265,7 +301,7 @@ mod tests {
         Meter::new(tone(0.5, 5.0), levels.clone(), 0.0).for_each(drop);
         let saved = levels.saved().unwrap();
         let restored = Levels::from_saved(10.0, &saved);
-        for (a, b) in restored.bars().iter().zip(levels.bars()) {
+        for (a, b) in restored.bars(SLICES).iter().zip(levels.bars(SLICES)) {
             assert!((a - b).abs() < 0.005, "saved levels are rounded, not changed: {a} vs {b}");
         }
 
@@ -273,8 +309,8 @@ mod tests {
         odd[0] = f32::NAN;
         odd[2] = 0.3;
         let odd = Levels::from_saved(10.0, &odd);
-        assert_eq!(&odd.bars()[..3], &[-1.0, -1.0, MID], "one good slice, at the even height");
-        assert!(Levels::from_saved(10.0, &[0.3; 72]).saved().is_none(), "an older, coarser shape is measured again");
+        assert_eq!(&odd.bars(SLICES)[..3], &[-1.0, -1.0, MID], "one good slice, at the even height");
+        assert!(Levels::from_saved(10.0, &[0.3; 100]).saved().is_none(), "an older, coarser shape is measured again");
     }
 
     #[test]

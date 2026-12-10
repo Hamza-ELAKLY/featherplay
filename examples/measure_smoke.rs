@@ -11,7 +11,7 @@ fn main() {
     let started = Instant::now();
     engine::measure(&track.stream_url, levels.clone(), || true).expect("measure");
     let map: String = levels
-        .bars()
+        .bars(100)
         .iter()
         .map(|&b| if b < 0.0 { '.' } else { "▁▂▃▄▅▆▇█".chars().nth((b * 7.0) as usize).unwrap() })
         .collect();
